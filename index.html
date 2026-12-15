@@ -326,6 +326,14 @@ function status(){
   const w=$('warn'),spot=restSrc==='spot'&&feed!=='ws';
   w.hidden=!spot;if(spot)w.textContent='선물 API에 접속하지 못해 현물 가격으로 대체 중. 마크 가격·펀딩비는 바이낸스 선물과 다르다. 이 상태의 거래는 정확한 선물 기준이 아님.';
 }
+async function seedPrices(){
+  try{const [p,m,b]=await Promise.all([fut('/fapi/v1/ticker/price'),fut('/fapi/v1/premiumIndex'),fut('/fapi/v1/ticker/bookTicker')]);
+    for(const x of p)if(SYMS.includes(x.symbol)&&!last[x.symbol])last[x.symbol]=+x.price;
+    for(const x of m)if(SYMS.includes(x.symbol)){if(!mark[x.symbol])mark[x.symbol]=+x.markPrice;fRate[x.symbol]=+x.lastFundingRate;fNext[x.symbol]=x.nextFundingTime}
+    for(const x of b)if(SYMS.includes(x.symbol)&&!bid[x.symbol]){bid[x.symbol]=+x.bidPrice;ask[x.symbol]=+x.askPrice}
+    live();
+  }catch(e){}
+}
 async function loadRules(){
   try{const ex=await fut('/fapi/v1/exchangeInfo');
     for(const x of ex.symbols)if(SYMS.includes(x.symbol)){const F=FL[x.symbol];
@@ -729,10 +737,10 @@ $('bImport').onclick=async()=>{let o;try{o=JSON.parse($('io').value)}catch(e){aw
 
 // ===== loops =====
 marks();setSide('L');render();renderStats();renderRules();
-cloudStatus();
+cloudStatus();seedPrices();
 Promise.all([loadRules(),loadKlines(),pull()]).then(()=>catchUp()).finally(()=>{ready=true;render();renderStats()});
 openMarket();openKline();openBook();
-setInterval(()=>{if(!ready)return;check();live()},500);
+setInterval(()=>{if(ready)check();live()},500); // prices show at once; liquidation checks wait for the catch-up replay
 setInterval(()=>{if(ready)settleFunding()},30000);
 setInterval(save,5000);
 window.addEventListener('beforeunload',save);
