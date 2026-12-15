@@ -193,6 +193,7 @@ td button{padding:3px 8px;min-height:30px;font-size:12px}
       <button id="bCopy">기록 복사</button>
       <button id="bImport">기록 불러오기</button>
     </div>
+    <div class="bar" style="margin-top:10px"><label for="snaps" style="margin:0">되돌리기</label><select id="snaps" style="max-width:100%"></select><button id="bSnap">이 상태로 복원</button></div>
     <textarea id="io" placeholder="불러오기: 내보낸 JSON을 여기에 붙여넣고 [기록 불러오기]" style="margin-top:8px"></textarea>
     <div class="note" id="rules"></div>
   </section>
@@ -235,6 +236,10 @@ S=migrate(S);
 const seenAtLoad=S.lastSeen||Date.now();
 const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}};
 // a real change: stamp it, store it, and queue a cloud save
+// keep the last 10 states that were about to be replaced, so nothing is lost silently
+function snapshot(why){try{if(!S||!(S.trades.length+S.positions.length))return;
+  const a=JSON.parse(localStorage.getItem('fpt_snaps')||'[]');a.unshift({at:Date.now(),why,t:S.trades.length,p:S.positions.length,S});
+  localStorage.setItem('fpt_snaps',JSON.stringify(a.slice(0,10)));if(typeof renderSnaps==='function')renderSnaps()}catch(e){}}
 const commit=()=>{S.updatedAt=Date.now();save();if(typeof cloudQueue==='function')cloudQueue()};
 try{navigator.storage?.persist?.()}catch(e){}
 const last={},mark={},bid={},ask={},fRate={},fNext={};
@@ -686,7 +691,11 @@ async function pull(){
     if(!fl){ls(GISTK,null);throw new Error('저장 파일 없음')}
     const txt=fl.truncated?await (await fetch(fl.raw_url,{cache:'no-store'})).text():fl.content;
     const R=JSON.parse(txt);let changed=false;
-    if(R&&Array.isArray(R.trades)&&(R.updatedAt||0)>(S.updatedAt||0)){S=migrate(R);save();changed=true}
+    if(R&&Array.isArray(R.trades)&&(R.updatedAt||0)>(S.updatedAt||0)){
+      const key=x=>x.sym+'|'+x.openAt,rk=new Set([...R.trades,...R.positions].map(key));
+      const lost=[...S.trades,...S.positions].filter(x=>!rk.has(key(x))).length;
+      if(!lost||await ask2(`GitHub에 더 최근 기록이 있다. 이 기기에만 있는 거래·포지션 ${lost}건은 사라진다 (되돌리기 목록에 보관됨). GitHub 기록으로 바꿀까? 취소하면 이 기기 기록을 GitHub에 올린다.`)){snapshot('클라우드 기록으로 교체 전');S=migrate(R);save();changed=true}
+      else{S.updatedAt=Date.now();save();dirty=true}}
     else if((S.updatedAt||0)>(R.updatedAt||0))dirty=true;
     cloud={state:'ok',at:Date.now(),err:''};cloudStatus();
     if(dirty)cloudQueue(0);
@@ -711,7 +720,7 @@ $('bCloudOn').onclick=async()=>{const t=$('tok').value.trim();if(!t)return;ls(TO
     let useRemote=n(R)>0&&n(S)===0;
     if(n(R)>0&&n(S)>0&&JSON.stringify(R.trades)!==JSON.stringify(S.trades))
       useRemote=await ask2(`GitHub에 저장된 기록(거래 ${R.trades.length}건)이 있다. 확인: GitHub 기록을 이 기기에서 사용. 취소: 이 기기 기록(거래 ${S.trades.length}건)으로 GitHub 기록을 덮어쓰기.`);
-    if(useRemote){S=migrate(R);save();$('initBal').value=S.initial;$('vip').value=S.vip;$('bnb').checked=S.bnb;$('trig').value=S.trig;drawLines();render();renderStats();renderRules()}
+    if(useRemote){snapshot('클라우드 연결 시 교체 전');S=migrate(R);save();$('initBal').value=S.initial;$('vip').value=S.vip;$('bnb').checked=S.bnb;$('trig').value=S.trig;drawLines();render();renderStats();renderRules()}
     else{S.updatedAt=Date.now();save();await push(false)}
     cloud={state:'ok',at:Date.now(),err:''};
   }catch(e){cloud={state:'err',at:0,err:errText(e)};if(/올바르지|권한/.test(cloud.err))ls(TOKK,null)}
@@ -747,7 +756,7 @@ $('initBal').value=S.initial;$('lev').value=S.lev[sym]||10;
 $('bReset').onclick=async()=>{
   const v=+$('initBal').value;if(!(v>0))return;
   if(!await ask2(`계좌를 초기 자금 ${f(v)} USDT로 초기화한다. 보유 포지션과 거래 기록이 모두 삭제된다. 먼저 내보내기를 권장. 진행?`))return;
-  const keep={vip:S.vip,bnb:S.bnb,trig:S.trig};S=Object.assign(fresh(v),keep);commit();drawLines();render();renderStats()};
+  snapshot('계좌 초기화 전');const keep={vip:S.vip,bnb:S.bnb,trig:S.trig};S=Object.assign(fresh(v),keep);commit();drawLines();render();renderStats()};
 const dump=()=>JSON.stringify(S,null,1);
 $('bExport').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([dump()],{type:'application/json'}));
   const d=new Date();a.download=`선물모의투자_기록_${d.getFullYear()}${pad(d.getMonth()+1)}${pad(d.getDate())}.json`;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)};
@@ -755,8 +764,14 @@ $('bCopy').onclick=async()=>{$('io').value=dump();try{await navigator.clipboard.
 $('bImport').onclick=async()=>{let o;try{o=JSON.parse($('io').value)}catch(e){await ask2('JSON 형식 오류');return}
   if(!o||!Array.isArray(o.trades)||!Array.isArray(o.positions)){await ask2('기록 형식이 아님');return}
   if(!await ask2(`거래 ${o.trades.length}건, 보유 포지션 ${o.positions.length}건으로 현재 데이터를 대체한다. 진행?`))return;
-  S=migrate(o);commit();$('initBal').value=S.initial;$('vip').value=S.vip;$('bnb').checked=S.bnb;$('trig').value=S.trig;drawLines();render();renderStats();$('io').value=''};
+  snapshot('불러오기 전');S=migrate(o);commit();$('initBal').value=S.initial;$('vip').value=S.vip;$('bnb').checked=S.bnb;$('trig').value=S.trig;drawLines();render();renderStats();$('io').value=''};
 
+function renderSnaps(){let a=[];try{a=JSON.parse(localStorage.getItem('fpt_snaps')||'[]')}catch(e){}
+  $('snaps').innerHTML=a.length?a.map((x,i)=>`<option value="${i}">${tm(x.at)} · ${esc(x.why)} · 거래 ${x.t} · 포지션 ${x.p}</option>`).join(''):'<option value="">보관된 이전 상태 없음</option>';$('bSnap').disabled=!a.length}
+$('bSnap').onclick=async()=>{let a=[];try{a=JSON.parse(localStorage.getItem('fpt_snaps')||'[]')}catch(e){}const x=a[+$('snaps').value];if(!x)return;
+  if(!await ask2(`${tm(x.at)} 상태(거래 ${x.t}건, 포지션 ${x.p}건)로 되돌린다. 현재 상태도 되돌리기 목록에 보관된다. 진행?`))return;
+  snapshot('복원 전');S=migrate(x.S);commit();$('initBal').value=S.initial;drawLines();render();renderStats();renderSnaps()};
+renderSnaps();
 // ===== loops =====
 marks();setSide('L');render();renderStats();renderRules();
 cloudStatus();seedPrices();
